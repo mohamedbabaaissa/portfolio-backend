@@ -190,13 +190,25 @@ export function createApp(cfg = config) {
     path: '/',
   });
 
+  // "start" is the time of the password login. Renewed sessions keep it.
+  function startSession(req, res, start = Date.now()) {
+    const ms = Math.min(cfg.sessionMs, start + cfg.sessionMaxMs - Date.now());
+    const token = jwt.sign({ admin: true, start }, cfg.jwtSecret, { expiresIn: Math.floor(ms / 1000) });
+    res.cookie('session', token, { ...cookieOptions(req), maxAge: ms });
+  }
+
   function requireAuth(req, res, next) {
+    let session;
     try {
-      jwt.verify(req.cookies.session || '', cfg.jwtSecret);
-      next();
+      session = jwt.verify(req.cookies.session || '', cfg.jwtSecret);
     } catch {
-      res.status(401).json({ error: 'Your session ended. Log in again.' });
+      return res.status(401).json({ error: 'Your session ended. Log in again.' });
     }
+    // Past half of its life, an active session gets a fresh cookie.
+    const start = session.start || session.iat * 1000;
+    const halfUsed = Date.now() - session.iat * 1000 > cfg.sessionMs / 2;
+    if (halfUsed && start + cfg.sessionMaxMs - Date.now() > 60000) startSession(req, res, start);
+    next();
   }
 
   app.post(
@@ -220,8 +232,7 @@ export function createApp(cfg = config) {
 
       if (userOk && passOk) {
         await LoginAttempt.deleteOne({ ip });
-        const token = jwt.sign({ admin: true }, cfg.jwtSecret, { expiresIn: cfg.sessionMs / 1000 });
-        res.cookie('session', token, { ...cookieOptions(req), maxAge: cfg.sessionMs });
+        startSession(req, res);
         return res.json({ ok: true });
       }
 
@@ -270,11 +281,17 @@ export function createApp(cfg = config) {
         github: link(body.github, 'GitHub link'),
         linkedin: link(body.linkedin, 'LinkedIn link'),
       };
-      const old = await Profile.findOne({ key: 'main' }).lean();
       if (req.file) fields.photo = await saveImage(req.file);
-      const updated = await Profile.findOneAndUpdate({ key: 'main' }, { $set: fields }, { new: true, upsert: true }).lean();
+      // Swap in one step and delete exactly the photo that was replaced,
+      // so two overlapping saves leave no unused images behind.
+      const old = await Profile.findOneAndUpdate({ key: 'main' }, { $set: fields }, { new: false, upsert: true })
+        .lean()
+        .catch(async (err) => {
+          await removeImage(fields.photo);
+          throw err;
+        });
       if (req.file) await removeImage(old?.photo);
-      res.json(profileOut(updated));
+      res.json(profileOut({ ...old, ...fields }));
     })
   );
 
@@ -296,15 +313,50 @@ export function createApp(cfg = config) {
     return req.params.id;
   };
 
+  async function changeProject(id, data, file) {
+    const changes = { ...data };
+    if (file) changes.image = await saveImage(file);
+    const old = await Project.findByIdAndUpdate(id, { $set: changes }, { new: false })
+      .lean()
+      .catch(async (err) => {
+        await removeImage(changes.image);
+        throw err;
+      });
+    if (!old) {
+      await removeImage(changes.image); // deleted in the meantime
+      throw new HttpError(404, 'That project no longer exists.');
+    }
+    if (file) await removeImage(old.image);
+    return projectOut({ ...old, ...changes });
+  }
+
+  function readClientKey(value) {
+    const key = String(value ?? '');
+    return /^[A-Za-z0-9-]{16,64}$/.test(key) ? key : undefined;
+  }
+
   app.post(
     '/api/admin/projects',
     requireAuth,
     upload.single('image'),
     ah(async (req, res) => {
       const data = readProject(req.body);
+      const clientKey = readClientKey(req.body?.clientKey);
+      // Same key again means a retry: update that project with the latest values.
+      const repeat = clientKey && (await Project.findOne({ clientKey }).lean());
+      if (repeat) return res.json(await changeProject(repeat._id, data, req.file));
+
       const image = req.file ? await saveImage(req.file) : '';
-      const project = await Project.create({ ...data, image });
-      res.status(201).json(projectOut(project));
+      try {
+        const project = await Project.create({ ...data, image, clientKey });
+        res.status(201).json(projectOut(project));
+      } catch (err) {
+        await removeImage(image);
+        // Two copies arrived together and the other one was saved first.
+        const first = err.code === 11000 && clientKey && (await Project.findOne({ clientKey }).lean());
+        if (!first) throw err;
+        res.json(await changeProject(first._id, data, req.file));
+      }
     })
   );
 
@@ -314,13 +366,7 @@ export function createApp(cfg = config) {
     upload.single('image'),
     ah(async (req, res) => {
       const id = projectId(req);
-      const old = await Project.findById(id).lean();
-      if (!old) throw new HttpError(404, 'That project no longer exists.');
-      const data = readProject(req.body);
-      const image = req.file ? await saveImage(req.file) : old.image;
-      const project = await Project.findByIdAndUpdate(id, { $set: { ...data, image } }, { new: true }).lean();
-      if (req.file) await removeImage(old.image);
-      res.json(projectOut(project));
+      res.json(await changeProject(id, readProject(req.body), req.file));
     })
   );
 

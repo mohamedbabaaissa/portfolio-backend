@@ -104,6 +104,55 @@ run('portfolio API', () => {
     assert.equal(pub.profile.name, 'Ann Lee');
   });
 
+  const create = (fields) => {
+    const form = new FormData();
+    for (const [k, v] of Object.entries(fields)) form.set(k, v);
+    form.set('image', new Blob([PNG], { type: 'image/png' }), 'a.png');
+    return call('/api/admin/projects', { method: 'POST', headers: H, body: form });
+  };
+
+  test('a repeated create with the same key makes one project and one image', async () => {
+    const { Project } = await import('../src/models/Project.js');
+    const { Image } = await import('../src/models/Image.js');
+    await Project.init(); // the unique index must exist
+    const before = await Image.countDocuments();
+    const key = 'a'.repeat(32);
+    const both = await Promise.all([create({ title: 'Once', clientKey: key }), create({ title: 'Once', clientKey: key })]);
+    assert.ok(both.every((r) => r.ok));
+    const again = await (await create({ title: 'Once, edited', clientKey: key })).json();
+    assert.equal(again.title, 'Once, edited');
+    assert.equal(await Project.countDocuments({ clientKey: key }), 1);
+    assert.equal(await Image.countDocuments(), before + 1);
+    assert.equal((await call(again.image)).status, 200);
+  });
+
+  test('overlapping photo changes leave no unused images', async () => {
+    const { Image } = await import('../src/models/Image.js');
+    const p = await (await create({ title: 'Swap' })).json();
+    const before = await Image.countDocuments();
+    const put = () => {
+      const form = new FormData();
+      form.set('title', 'Swap');
+      form.set('image', new Blob([PNG], { type: 'image/png' }), 'a.png');
+      return call(`/api/admin/projects/${p.id}`, { method: 'PUT', headers: H, body: form });
+    };
+    await Promise.all([put(), put(), put()]);
+    assert.equal(await Image.countDocuments(), before);
+  });
+
+  test('an active session is renewed, but not past the 7 day limit', async () => {
+    const jwt = (await import('jsonwebtoken')).default;
+    const now = Math.floor(Date.now() / 1000);
+    const me = (claims) =>
+      fetch(`${base}/api/admin/me`, {
+        headers: { Cookie: `session=${jwt.sign({ admin: true, exp: now + 3600, ...claims }, 'x'.repeat(40))}` },
+      });
+    assert.equal((await me({ iat: now })).headers.get('set-cookie'), null);
+    assert.match((await me({ iat: now - 7 * 3600 })).headers.get('set-cookie'), /session=/);
+    const tooOld = await me({ iat: now - 7 * 3600, start: Date.now() - 7 * 24 * 3600 * 1000 });
+    assert.equal(tooOld.headers.get('set-cookie'), null);
+  });
+
   test('logout clears the session; 5 wrong attempts lock the login', async () => {
     await call('/api/admin/logout', { method: 'POST', headers: H });
     cookie = '';

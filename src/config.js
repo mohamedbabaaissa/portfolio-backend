@@ -15,7 +15,8 @@ export const config = {
   trustProxy: env.TRUST_PROXY === 'true',
   // Two different domains (e.g. vercel.app + onrender.com) need SameSite=None over HTTPS.
   sameSite: env.COOKIE_SAMESITE || (isProd && env.CLIENT_ORIGIN ? 'none' : 'strict'),
-  sessionMs: 12 * 60 * 60 * 1000, // stay logged in for 12 hours
+  sessionMs: 12 * 60 * 60 * 1000, // logged out after this long without activity
+  sessionMaxMs: 7 * 24 * 60 * 60 * 1000, // log in again after this long, however active
   maxAttempts: 5, // wrong attempts before the lock
   lockMs: 15 * 60 * 1000, // lock for 15 minutes
   maxImageBytes: 4 * 1024 * 1024,
