@@ -10,6 +10,8 @@ const schema = new mongoose.Schema(
     email: { type: String, default: '' },
     github: { type: String, default: '' },
     linkedin: { type: String, default: '' },
+    // Words that scroll across the site. Missing on older data, so the API supplies defaults.
+    skills: { type: [String], default: undefined },
     photo: { type: String, default: '' }, // name of a document in the images collection
   },
   { timestamps: true }

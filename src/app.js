@@ -120,17 +120,17 @@ export function createApp(cfg = config) {
     return s;
   }
 
-  function parseTags(value) {
+  function parseTags(value, max = 8, label = 'tags', what = 'tag') {
     const seen = new Set();
     const tags = [];
     for (const raw of String(value ?? '').split(',')) {
       const tag = raw.trim();
       if (!tag || seen.has(tag.toLowerCase())) continue;
-      if (tag.length > 30) throw new HttpError(400, 'Each tag must be 30 characters or fewer.');
+      if (tag.length > 30) throw new HttpError(400, `Each ${what} must be 30 characters or fewer.`);
       seen.add(tag.toLowerCase());
       tags.push(tag);
     }
-    if (tags.length > 8) throw new HttpError(400, 'Use 8 tags or fewer.');
+    if (tags.length > max) throw new HttpError(400, `Use ${max} ${label} or fewer.`);
     return tags;
   }
 
@@ -166,6 +166,8 @@ export function createApp(cfg = config) {
     image: imageUrl(p.image),
     createdAt: new Date(p.createdAt).toISOString(),
   });
+  // Shown until the owner saves their own list.
+  const DEFAULT_SKILLS = ['JavaScript', 'Node.js', 'React', 'HTML', 'CSS', 'Next.js', 'SQL', 'API'];
   const profileOut = (p) => ({
     name: p.name,
     title: p.title,
@@ -173,6 +175,7 @@ export function createApp(cfg = config) {
     email: p.email,
     github: p.github,
     linkedin: p.linkedin,
+    skills: p.skills ?? DEFAULT_SKILLS,
     photo: imageUrl(p.photo),
   });
 
@@ -281,6 +284,8 @@ export function createApp(cfg = config) {
         github: link(body.github, 'GitHub link'),
         linkedin: link(body.linkedin, 'LinkedIn link'),
       };
+      // Left alone when a request does not mention skills, so older pages cannot erase them.
+      if (body.skills !== undefined) fields.skills = parseTags(body.skills, 20, 'skills', 'skill');
       if (req.file) fields.photo = await saveImage(req.file);
       // Swap in one step and delete exactly the photo that was replaced,
       // so two overlapping saves leave no unused images behind.

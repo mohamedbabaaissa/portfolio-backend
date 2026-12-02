@@ -104,6 +104,22 @@ run('portfolio API', () => {
     assert.equal(pub.profile.name, 'Ann Lee');
   });
 
+  test('skills: defaults, saving, limits, and untouched by saves that omit them', async () => {
+    const save = (extra) => {
+      const f = new FormData(); f.set('name', 'Ann Lee');
+      for (const [k, v] of Object.entries(extra)) f.set(k, v);
+      return call('/api/admin/profile', { method: 'PUT', headers: H, body: f });
+    };
+    const first = await (await save({})).json();
+    assert.deepEqual(first.skills.slice(0, 2), ['JavaScript', 'Node.js']); // defaults before any edit
+    const saved = await (await save({ skills: ' Vue , SQL,vue,  Docker ' })).json();
+    assert.deepEqual(saved.skills, ['Vue', 'SQL', 'Docker']); // trimmed, no repeats
+    await save({}); // a save without skills must not erase them
+    assert.deepEqual((await (await call('/api/public')).json()).profile.skills, ['Vue', 'SQL', 'Docker']);
+    assert.equal((await save({ skills: Array.from({ length: 21 }, (_, i) => `s${i}`).join(',') })).status, 400);
+    assert.deepEqual((await (await save({ skills: '' })).json()).skills, []); // clearing is allowed
+  });
+
   const create = (fields) => {
     const form = new FormData();
     for (const [k, v] of Object.entries(fields)) form.set(k, v);
